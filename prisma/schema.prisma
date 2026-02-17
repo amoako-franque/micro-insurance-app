@@ -1,0 +1,639 @@
+generator client {
+    provider = "prisma-client-js"
+}
+
+datasource db {
+    provider = "postgresql"
+    url      = env("DATABASE_URL")
+}
+
+enum UserStatus {
+    ACTIVE
+    SUSPENDED
+    INACTIVE
+}
+
+enum KYCStatus {
+    NOT_STARTED
+    PENDING
+    APPROVED
+    REJECTED
+}
+
+enum PolicyStatus {
+    ACTIVE
+    EXPIRED
+    CANCELLED
+    SUSPENDED
+    PENDING_PAYMENT
+}
+
+enum ClaimStatus {
+    SUBMITTED
+    UNDER_REVIEW
+    APPROVED
+    REJECTED
+    PAID
+    CLOSED
+}
+
+enum PaymentStatus {
+    PENDING
+    PROCESSING
+    COMPLETED
+    FAILED
+    REFUNDED
+}
+
+enum ProductType {
+    TRAVEL
+    HEALTH_TOPUP
+    DEVICE
+    GIG_WORKER
+}
+
+enum UserRole {
+    USER
+    ADMIN
+    AGENT
+    UNDERWRITER
+}
+
+enum PaymentMethod {
+    CARD
+    BANK_TRANSFER
+    MOBILE_MONEY
+    WALLET
+    OTHER
+}
+
+enum QuoteStatus {
+    PENDING
+    ACCEPTED
+    EXPIRED
+    REJECTED
+}
+
+enum PaymentFrequency {
+    WEEKLY
+    MONTHLY
+    QUARTERLY
+}
+
+enum Currency {
+    GHS
+    USD
+}
+
+model User {
+    id           String   @id @default(cuid())
+    email        String   @unique
+    phoneNumber  String   @unique
+    passwordHash String
+    firstName    String
+    lastName     String
+    dateOfBirth  DateTime
+    address      String?
+    city         String?
+    state        String?
+    zipCode      String?
+    country      String
+
+    status           UserStatus @default(ACTIVE)
+    role             UserRole   @default(USER)
+    kycStatus        KYCStatus  @default(NOT_STARTED)
+    emailVerified    Boolean    @default(false)
+    phoneVerified    Boolean    @default(false)
+    twoFactorEnabled Boolean    @default(false)
+    twoFactorSecret  String?
+
+    // OAuth enhancements
+    profileCompleted Boolean @default(false)
+    oauthProvider    String? // 'google', 'apple', null for email/password
+
+    occupation       String?
+    employmentStatus String?
+
+    // Password reset fields
+    resetToken       String?
+    resetTokenExpiry DateTime?
+
+    // Email verification fields
+    emailVerificationToken  String?
+    emailVerificationExpiry DateTime?
+
+    // Phone verification fields
+    phoneVerificationCode   String?
+    phoneVerificationExpiry DateTime?
+
+    lastLoginAt DateTime?
+    createdAt   DateTime  @default(now())
+    updatedAt   DateTime  @updatedAt
+
+    policies               Policy[]
+    claims                 Claim[]
+    payments               Payment[]
+    quotes                 Quote[]
+    beneficiaries          Beneficiary[]
+    sessions               Session[]
+    kycDocuments           KYCDocument[]
+    auditLogs              AuditLog[]
+    linkedAccounts         LinkedAccount[]
+    securitySettings       SecuritySettings?
+    notificationPreference NotificationPreference?
+    paymentPlans           PaymentPlan[]
+    deviceTokens           DeviceToken[]
+
+    @@index([email])
+    @@index([phoneNumber])
+    @@index([resetToken])
+    @@index([role])
+    @@index([status])
+    @@map("users")
+}
+
+// Device tokens for push notifications (FCM)
+model DeviceToken {
+    id        String   @id @default(cuid())
+    userId    String
+    token     String   @unique
+    platform  String   // 'ios', 'android', 'web'
+    
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+    @@index([userId])
+    @@index([token])
+    @@map("device_tokens")
+}
+
+model Product {
+    id          String      @id @default(cuid())
+    name        String
+    type        ProductType
+    description String
+
+    baseRate    Decimal @db.Decimal(10, 2)
+    minCoverage Decimal @db.Decimal(12, 2)
+    maxCoverage Decimal @db.Decimal(12, 2)
+    minDuration Int
+    maxDuration Int
+
+    isActive   Boolean @default(true)
+    features   Json
+    exclusions Json
+    termsUrl   String
+
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    coverageOptions CoverageOption[]
+    policies        Policy[]
+    quotes          Quote[]
+
+    @@index([type])
+    @@index([isActive])
+    @@map("products")
+}
+
+model CoverageOption {
+    id             String  @id @default(cuid())
+    productId      String
+    name           String
+    description    String
+    coverageAmount Decimal @db.Decimal(12, 2)
+    premium        Decimal @db.Decimal(10, 2)
+    deductible     Decimal @db.Decimal(10, 2)
+    isDefault      Boolean @default(false)
+
+    product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+    @@index([productId])
+    @@map("coverage_options")
+}
+
+model Quote {
+    id        String @id @default(cuid())
+    userId    String
+    productId String
+
+    coverageAmount Decimal  @db.Decimal(12, 2)
+    premium        Decimal  @db.Decimal(10, 2)
+    duration       Int
+    startDate      DateTime
+    endDate        DateTime
+
+    riskScore Decimal? @db.Decimal(5, 2)
+    metadata  Json?
+
+    status    QuoteStatus @default(PENDING)
+    expiresAt DateTime
+    createdAt DateTime    @default(now())
+    updatedAt DateTime    @updatedAt
+
+    user    User    @relation(fields: [userId], references: [id])
+    product Product @relation(fields: [productId], references: [id])
+    policy  Policy?
+
+    @@index([userId])
+    @@index([productId])
+    @@index([status])
+    @@index([expiresAt])
+    @@map("quotes")
+}
+
+model Policy {
+    id        String  @id @default(cuid())
+    userId    String
+    productId String
+    quoteId   String? @unique
+
+    policyNumber String       @unique
+    status       PolicyStatus @default(PENDING_PAYMENT)
+
+    coverageAmount Decimal @db.Decimal(12, 2)
+    premium        Decimal @db.Decimal(10, 2)
+    deductible     Decimal @db.Decimal(10, 2)
+
+    startDate DateTime
+    endDate   DateTime
+
+    autoRenew   Boolean   @default(false)
+    renewalDate DateTime?
+
+    metadata Json?
+    pdfUrl   String?
+
+    issuedAt           DateTime?
+    cancelledAt        DateTime?
+    cancellationReason String?
+
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    user          User                @relation(fields: [userId], references: [id])
+    product       Product             @relation(fields: [productId], references: [id])
+    quote         Quote?              @relation(fields: [quoteId], references: [id])
+    claims        Claim[]
+    payments      Payment[]
+    beneficiaries PolicyBeneficiary[]
+    paymentPlans  PaymentPlan[]
+
+    @@index([userId])
+    @@index([productId])
+    @@index([status])
+    @@index([policyNumber])
+    @@map("policies")
+}
+
+model Claim {
+    id       String @id @default(cuid())
+    userId   String
+    policyId String
+
+    claimNumber String      @unique
+    status      ClaimStatus @default(SUBMITTED)
+
+    incidentDate        DateTime
+    incidentDescription String
+    claimAmount         Decimal  @db.Decimal(12, 2)
+    approvedAmount      Decimal? @db.Decimal(12, 2)
+
+    rejectionReason String?
+
+    submittedAt DateTime  @default(now())
+    reviewedAt  DateTime?
+    approvedAt  DateTime?
+    paidAt      DateTime?
+
+    reviewedBy String?
+
+    metadata Json?
+
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    user      User            @relation(fields: [userId], references: [id])
+    policy    Policy          @relation(fields: [policyId], references: [id])
+    documents ClaimDocument[]
+
+    @@index([userId])
+    @@index([policyId])
+    @@index([status])
+    @@index([claimNumber])
+    @@map("claims")
+}
+
+model ClaimDocument {
+    id      String @id @default(cuid())
+    claimId String
+
+    documentType    String
+    documentUrl     String
+    fileName        String
+    fileSize        Int
+    mimeType        String?
+    fileHash        String? // SHA-256 hash for integrity verification
+    storageProvider String  @default("s3") // 's3', 'local', 'gcs', etc.
+    storageBucket   String?
+    storagePath     String?
+
+    uploadedAt DateTime @default(now())
+
+    claim Claim @relation(fields: [claimId], references: [id], onDelete: Cascade)
+
+    @@index([claimId])
+    @@index([fileHash])
+    @@map("claim_documents")
+}
+
+model Payment {
+    id       String  @id @default(cuid())
+    userId   String
+    policyId String?
+
+    amount   Decimal  @db.Decimal(10, 2)
+    currency Currency @default(GHS)
+
+    status        PaymentStatus @default(PENDING)
+    paymentMethod PaymentMethod
+
+    transactionId String? @unique
+    reference     String  @unique
+
+    // Installment plan support
+    isInstallment     Boolean @default(false)
+    installmentPlanId String?
+
+    metadata      Json?
+    failureReason String?
+
+    processedAt DateTime?
+    createdAt   DateTime  @default(now())
+    updatedAt   DateTime  @updatedAt
+
+    user            User         @relation(fields: [userId], references: [id])
+    policy          Policy?      @relation(fields: [policyId], references: [id])
+    installmentPlan PaymentPlan? @relation(fields: [installmentPlanId], references: [id])
+
+    @@index([userId])
+    @@index([policyId])
+    @@index([status])
+    @@index([paymentMethod])
+    @@index([transactionId])
+    @@map("payments")
+}
+
+model Beneficiary {
+    id     String @id @default(cuid())
+    userId String
+
+    firstName    String
+    lastName     String
+    relationship String
+    dateOfBirth  DateTime
+    phoneNumber  String?
+    email        String?
+
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    user     User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+    policies PolicyBeneficiary[]
+
+    @@index([userId])
+    @@map("beneficiaries")
+}
+
+model PolicyBeneficiary {
+    id            String @id @default(cuid())
+    policyId      String
+    beneficiaryId String
+    percentage    Int
+
+    policy      Policy      @relation(fields: [policyId], references: [id], onDelete: Cascade)
+    beneficiary Beneficiary @relation(fields: [beneficiaryId], references: [id], onDelete: Cascade)
+
+    @@unique([policyId, beneficiaryId])
+    @@map("policy_beneficiaries")
+}
+
+model KYCDocument {
+    id     String @id @default(cuid())
+    userId String
+
+    documentType    String
+    documentUrl     String
+    fileName        String?
+    fileSize        Int?
+    mimeType        String?
+    fileHash        String? // SHA-256 hash for integrity verification
+    storageProvider String    @default("s3") // 's3', 'local', 'gcs', etc.
+    storageBucket   String?
+    storagePath     String?
+    status          KYCStatus @default(PENDING)
+
+    verifiedAt      DateTime?
+    rejectionReason String?
+
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+    @@index([userId])
+    @@index([status])
+    @@index([fileHash])
+    @@map("kyc_documents")
+}
+
+model Session {
+    id           String  @id @default(cuid())
+    userId       String
+    token        String  @unique
+    refreshToken String? @unique
+
+    ipAddress    String
+    userAgent    String
+    deviceName   String? // e.g., "Chrome on Mac", "Safari on iPhone"
+    location     String? // e.g., "Accra, Ghana", "New York, USA"
+    country      String? // ISO country code
+    city         String?
+    isSuspicious Boolean @default(false) // Flag for suspicious activity
+
+    isActive       Boolean  @default(true)
+    lastActivityAt DateTime @default(now())
+    expiresAt      DateTime
+    createdAt      DateTime @default(now())
+    updatedAt      DateTime @updatedAt
+
+    user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+    @@index([userId])
+    @@index([token])
+    @@index([refreshToken])
+    @@index([isActive])
+    @@index([isSuspicious])
+    @@map("sessions")
+}
+
+model RiskFactor {
+    id          String      @id @default(cuid())
+    productType ProductType
+    factorName  String
+    factorValue String
+    multiplier  Decimal     @db.Decimal(5, 4)
+
+    isActive  Boolean  @default(true)
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    @@unique([productType, factorName, factorValue])
+    @@map("risk_factors")
+}
+
+model AuditLog {
+    id     String  @id @default(cuid())
+    userId String?
+
+    action   String
+    entity   String
+    entityId String?
+
+    changes   Json?
+    ipAddress String
+    userAgent String
+
+    createdAt DateTime @default(now())
+
+    user User? @relation(fields: [userId], references: [id])
+
+    @@index([userId])
+    @@index([entity])
+    @@index([createdAt])
+    @@map("audit_logs")
+}
+
+model LinkedAccount {
+    id          String  @id @default(cuid())
+    userId      String
+    provider    String // 'google', 'apple'
+    providerId  String // OAuth provider's user ID
+    email       String?
+    displayName String?
+
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+    @@unique([provider, providerId])
+    @@index([userId])
+    @@map("linked_accounts")
+}
+
+model SecuritySettings {
+    id     String @id @default(cuid())
+    userId String @unique
+
+    hasPassword        Boolean   @default(false)
+    passwordSetAt      DateTime?
+    lastPasswordChange DateTime?
+
+    recoveryEmail String?
+    recoveryPhone String?
+
+    loginAttempts Int       @default(0)
+    lockedUntil   DateTime?
+
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+    @@map("security_settings")
+}
+
+model OAuthAnalytics {
+    id           String  @id @default(cuid())
+    provider     String // 'google', 'apple'
+    action       String // 'login', 'register', 'link', 'unlink'
+    success      Boolean
+    errorCode    String?
+    errorMessage String?
+
+    userId    String?
+    ipAddress String?
+    userAgent String?
+
+    duration Int? // milliseconds
+    metadata Json?
+
+    createdAt DateTime @default(now())
+
+    @@index([provider, createdAt])
+    @@index([success, createdAt])
+    @@index([action])
+    @@map("oauth_analytics")
+}
+
+model NotificationPreference {
+    id     String @id @default(cuid())
+    userId String @unique
+
+    // Email preferences
+    emailEnabled        Boolean @default(true)
+    emailPolicyUpdates  Boolean @default(true)
+    emailClaimUpdates   Boolean @default(true)
+    emailPaymentUpdates Boolean @default(true)
+    emailMarketing      Boolean @default(false)
+
+    // SMS preferences
+    smsEnabled        Boolean @default(true)
+    smsPolicyUpdates  Boolean @default(true)
+    smsClaimUpdates   Boolean @default(true)
+    smsPaymentUpdates Boolean @default(true)
+    smsMarketing      Boolean @default(false)
+
+    // Push notification preferences (for future mobile app)
+    pushEnabled        Boolean @default(false)
+    pushPolicyUpdates  Boolean @default(true)
+    pushClaimUpdates   Boolean @default(true)
+    pushPaymentUpdates Boolean @default(true)
+
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+    @@map("notification_preferences")
+}
+
+model PaymentPlan {
+    id       String  @id @default(cuid())
+    userId   String
+    policyId String?
+
+    totalAmount      Decimal          @db.Decimal(10, 2)
+    currency         Currency         @default(GHS)
+    installmentCount Int
+    frequency        PaymentFrequency @default(MONTHLY)
+    status           PaymentStatus    @default(PENDING)
+
+    startDate DateTime
+    endDate   DateTime?
+
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    user     User      @relation(fields: [userId], references: [id])
+    policy   Policy?   @relation(fields: [policyId], references: [id])
+    payments Payment[]
+
+    @@index([userId])
+    @@index([policyId])
+    @@index([status])
+    @@map("payment_plans")
+}
